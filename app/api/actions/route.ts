@@ -1,5 +1,6 @@
 import { applyActionStatusEffects, type CleaningCompletion } from "@/lib/action-effects";
 import { errJson, okJson } from "@/lib/http/apiResponse";
+import { releasePendingShoppingSlot } from "@/lib/stock";
 import { requireRouteContext } from "@/lib/routeAuth";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import type { ActionStatus } from "@/types/db";
@@ -152,6 +153,9 @@ export async function PATCH(req: Request) {
         console.error("applyActionStatusEffects failed", sideEffectErr);
         return errJson("Effetti collaterali falliti (inventario/spese). Stato azione non modificato.", 500);
       }
+
+      // Dopo gli effetti, perché la sincronizzazione spesa può aver appena creato una nuova riga.
+      if (body.status === "DA_FARE") await releasePendingShoppingSlot(body.id, organizationId);
 
       const { error } = await supabase.from("actions").update(patch).eq("organization_id", organizationId).eq("id", body.id);
       if (error) return errJson(error.message, 400);

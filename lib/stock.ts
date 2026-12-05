@@ -1,4 +1,5 @@
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { getProductId, getProductQuantity, resolveProductSchema } from "@/lib/products-schema";
 import { applyProductQuantityDeltas } from "@/lib/product-quantity";
 import { resolveOrganizationId } from "@/lib/organizationContext";
@@ -109,6 +110,56 @@ export function shouldIncludeInShoppingList(product: Pick<StockProduct, "name" |
   return true;
 }
 
+async function findPendingShoppingIds(organizationId: string): Promise<string[]> {
+  const supabase = supabaseAdmin();
+  let { data, error } = await supabase
+    .from("actions")
+    .select("id")
+    .eq("organization_id", organizationId)
+    .eq("action_type", "SPESA")
+    .eq("status", "DA_FARE")
+    .is("booking_id", null)
+    .order("created_at", { ascending: true });
+
+  // Backward-compatible fallback when actions.created_at is not present.
+  if (error?.code === "42703" && String(error.message ?? "").includes("created_at")) {
+    const retry = await supabase
+      .from("actions")
+      .select("id")
+      .eq("organization_id", organizationId)
+      .eq("action_type", "SPESA")
+      .eq("status", "DA_FARE")
+      .is("booking_id", null);
+    data = retry.data;
+    error = retry.error;
+  }
+
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((a) => String(a.id)).filter(Boolean);
+}
+
+/**
+ * Può esistere una sola SPESA aperta per organizzazione (indice univoco): prima
+ * di riaprirne una completata va rimossa quella aperta, che la sostituisce.
+ */
+export async function releasePendingShoppingSlot(actionId: string, organizationId: string): Promise<void> {
+  const supabase = supabaseAdmin();
+  const { data, error } = await supabase
+    .from("actions")
+    .select("action_type")
+    .eq("organization_id", organizationId)
+    .eq("id", actionId)
+    .maybeSingle();
+  if (error) throw new Error(error.message);
+  if (String(data?.action_type ?? "").toUpperCase() !== "SPESA") return;
+
+  const otherIds = (await findPendingShoppingIds(organizationId)).filter((id) => id !== actionId);
+  if (otherIds.length === 0) return;
+
+  const { error: deleteErr } = await supabase.from("actions").delete().eq("organization_id", organizationId).in("id", otherIds);
+  if (deleteErr) throw new Error(deleteErr.message);
+}
+
 async function upsertShoppingAction(
   existingIds: string[],
   today: string,
@@ -118,44 +169,22 @@ async function upsertShoppingAction(
   const supabase = supabaseAdmin();
 
   if (existingIds.length === 0) {
-    const payloadVariants: Record<string, unknown>[] = [
-      {
-        booking_id: null,
-        organization_id: organizationId,
-        action_date: today,
-        action_type: "SPESA",
-        status: "DA_FARE",
-        details,
-        amount: 0,
-      },
-      {
-        booking_id: null,
-        organization_id: organizationId,
-        action_date: today,
-        action_type: "SPESA",
-        status: "DA_FARE",
-        details,
-      },
-      {
-        action_date: today,
-        action_type: "SPESA",
-        status: "DA_FARE",
-        details,
-      },
-      {
-        action_date: today,
-        action_type: "SPESA",
-        status: "DA_FARE",
-      },
-    ];
+    const { error } = await supabase.from("actions").insert({
+      booking_id: null,
+      organization_id: organizationId,
+      action_date: today,
+      action_type: "SPESA",
+      status: "DA_FARE",
+      details,
+      amount: 0,
+    });
+    if (!error) return;
+    if (!isUniqueViolation(error)) throw new Error(error.message);
 
-    let lastError = "";
-    for (const payload of payloadVariants) {
-      const insertErr = await supabase.from("actions").insert(payload);
-      if (!insertErr.error) return;
-      lastError = insertErr.error.message;
-    }
-    throw new Error(lastError || "Unable to create SPESA action");
+    // Un'altra sincronizzazione in parallelo l'ha appena creata: aggiorniamo quella.
+    const createdIds = await findPendingShoppingIds(organizationId);
+    if (createdIds.length > 0) await upsertShoppingAction(createdIds, today, details, organizationId);
+    return;
   }
 
   const primaryId = String(existingIds[0]);
@@ -218,31 +247,7 @@ export async function syncShoppingAction(organizationId?: string): Promise<void>
     if (p.stock_status === "A_META" || p.stock_status === "TERMINATO") return true;
     return p.stock_status === null && p.quantity <= p.threshold;
   });
-  let { data: existing, error: existingErr } = await supabase
-    .from("actions")
-    .select("id")
-    .eq("organization_id", resolvedOrganizationId)
-    .eq("action_type", "SPESA")
-    .eq("status", "DA_FARE")
-    .is("booking_id", null)
-    .order("created_at", { ascending: true });
-
-  // Backward-compatible fallback when actions.created_at is not present.
-  if (existingErr?.code === "42703" && String(existingErr.message ?? "").includes("created_at")) {
-    const retry = await supabase
-      .from("actions")
-      .select("id")
-      .eq("organization_id", resolvedOrganizationId)
-      .eq("action_type", "SPESA")
-      .eq("status", "DA_FARE")
-      .is("booking_id", null);
-    existing = retry.data;
-    existingErr = retry.error;
-  }
-
-  if (existingErr) throw new Error(existingErr.message);
-
-  const existingIds = (existing ?? []).map((a) => a.id).filter(Boolean);
+  const existingIds = await findPendingShoppingIds(resolvedOrganizationId);
 
   if (lowStock.length === 0) {
     if (existingIds.length > 0) {
