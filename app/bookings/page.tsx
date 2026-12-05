@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ActionTypeBadge, StatusBadge } from "@/components/action-badges";
 import { Card } from "@/components/card";
 import { clientFetchJson } from "@/lib/http/clientFetch";
+import { createSingleFlight } from "@/lib/single-flight";
 import { ConfirmDialog } from "@/components/confirm-dialog";
 import { Drawer } from "@/components/drawer";
 import { InlineAlert } from "@/components/inline-alert";
@@ -81,6 +82,8 @@ export default function BookingsPage() {
   const [amountDraftById, setAmountDraftById] = useState<Record<string, string>>({});
   const [guestsDraftById, setGuestsDraftById] = useState<Record<string, string>>({});
   const [editId, setEditId] = useState<string | null>(null);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [saveOnce] = useState(() => createSingleFlight());
   const [loading, setLoading] = useState(false);
   const [loadingBookings, setLoadingBookings] = useState(true);
   // Il drawer nuova prenotazione parte sempre chiuso (server e primo render
@@ -167,6 +170,7 @@ export default function BookingsPage() {
       setError("Numero ospiti non valido");
       return;
     }
+    setSavingId(id);
     const result = await clientFetchJson<{ booking?: Booking }>(`/api/bookings/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -180,6 +184,7 @@ export default function BookingsPage() {
         total_amount: parsedAmount,
       }),
     });
+    setSavingId(null);
     if (!result.ok) {
       const msg = result.error ?? "Non è stato possibile salvare le modifiche";
       setError(msg);
@@ -429,9 +434,9 @@ export default function BookingsPage() {
 
                     <div className="mt-3 flex items-center justify-end gap-2">
                       {isEditing ? (
-                        <button type="button" className="btn-primary btn-sm inline-flex items-center gap-1" onClick={() => void updateBooking(b.id)}>
+                        <button type="button" className="btn-primary btn-sm inline-flex items-center gap-1 disabled:opacity-50" onClick={() => void saveOnce(b.id, () => updateBooking(b.id))} disabled={savingId === b.id}>
                           <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                          Salva
+                          {savingId === b.id ? "Salvataggio..." : "Salva"}
                         </button>
                       ) : (
                         <button type="button" className="btn-primary btn-sm inline-flex items-center gap-1" onClick={() => void toggleActionsForBooking(b.id)}>
@@ -644,9 +649,9 @@ export default function BookingsPage() {
                               </button>
 
                               {isEditing ? (
-                                <button type="button" className="btn-primary btn-sm inline-flex items-center gap-1" onClick={() => void updateBooking(b.id)}>
+                                <button type="button" className="btn-primary btn-sm inline-flex items-center gap-1 disabled:opacity-50" onClick={() => void saveOnce(b.id, () => updateBooking(b.id))} disabled={savingId === b.id}>
                                   <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                                  Salva
+                                  {savingId === b.id ? "Salvataggio..." : "Salva"}
                                 </button>
                               ) : (
                                 <button

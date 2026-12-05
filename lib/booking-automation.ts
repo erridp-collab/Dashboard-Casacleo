@@ -1,4 +1,6 @@
+import { after } from "next/server";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { getChecklistTemplate } from "@/lib/checklist-templates";
 import { parseLocalDateIT } from "@/lib/localDate";
 import { resolveOrganizationId } from "@/lib/organizationContext";
@@ -57,7 +59,8 @@ async function ensureChecklist(actionId: string, actionType: string, organizatio
   }));
 
   const { error } = await supabase.from("action_checklist").insert(rows);
-  if (error) throw new Error(error.message);
+  // Un'altra sincronizzazione in parallelo può aver già creato la stessa checklist.
+  if (error && !isUniqueViolation(error)) throw new Error(error.message);
 }
 
 export function computeDesiredActions(bookings: BookingRow[]): DesiredAction[] {
@@ -187,11 +190,13 @@ export async function syncBookingAutomations(organizationId?: string): Promise<v
         .insert({ ...row, organization_id: resolvedOrganizationId })
         .select("id")
         .single();
+      // Un'altra sincronizzazione in parallelo l'ha già creata: se ne occupa lei.
+      if (isUniqueViolation(createErr)) return null;
       if (createErr) throw new Error(createErr.message);
       return { id: String(created.id), action_type: row.action_type };
     }),
   );
-  await Promise.all(createdIds.map(({ id, action_type }) => ensureChecklist(id, action_type, resolvedOrganizationId)));
+  await Promise.all(createdIds.filter((c) => c !== null).map(({ id, action_type }) => ensureChecklist(id, action_type, resolvedOrganizationId)));
 
   // Ensure checklist also for pre-existing managed actions.
   const merged = [...existing.filter((a) => desiredMap.has(actionKey(a))), ...toCreate.map((a) => ({
@@ -231,7 +236,8 @@ export function scheduleBookingDomainResync(
   metadata?: Record<string, string>,
   organizationId?: string,
 ): void {
-  void (async () => {
+  // after() tiene viva la funzione serverless finché il resync non è finito.
+  after(async () => {
     for (let attempt = 1; attempt <= ASYNC_RESYNC_RETRIES; attempt += 1) {
       try {
         await resyncBookingDomainState(organizationId);
@@ -250,5 +256,5 @@ export function scheduleBookingDomainResync(
         await wait(ASYNC_RESYNC_RETRY_DELAY_MS * attempt);
       }
     }
-  })();
+  });
 }

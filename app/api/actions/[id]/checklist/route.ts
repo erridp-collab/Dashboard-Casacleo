@@ -1,4 +1,5 @@
 import { getChecklistTemplate } from "@/lib/checklist-templates";
+import { isUniqueViolation } from "@/lib/db-errors";
 import { errJson, okJson } from "@/lib/http/apiResponse";
 import { requireRouteContext } from "@/lib/routeAuth";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
@@ -29,7 +30,7 @@ async function seedChecklistFromTemplate(
   }));
 
   const { error } = await supabase.from("action_checklist").insert(rows);
-  if (error) throw new Error(error.message || "Unable to seed checklist template");
+  if (error && !isUniqueViolation(error)) throw new Error(error.message || "Unable to seed checklist template");
 }
 
 export async function GET(
