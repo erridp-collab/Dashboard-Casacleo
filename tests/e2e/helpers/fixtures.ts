@@ -266,6 +266,19 @@ export async function createShoppingAction(
 ): Promise<string> {
   const supabase = supabaseTest();
   const actionDate = today();
+  // Può esistere una sola SPESA aperta per organizzazione: se c'è già, si riusa.
+  const { data: pending } = await supabase
+    .from("actions")
+    .select("id")
+    .eq("organization_id", organizationId)
+    .eq("action_type", "SPESA")
+    .eq("status", "DA_FARE")
+    .is("booking_id", null)
+    .maybeSingle();
+  if (pending?.id) {
+    await supabase.from("actions").update({ details, action_date: actionDate }).eq("id", pending.id);
+    return String(pending.id);
+  }
   const payloads = [
     { organization_id: organizationId, action_type: "SPESA", action_date: actionDate, status: "DA_FARE", details, booking_id: null, amount: 0 },
     { organization_id: organizationId, action_type: "SPESA", action_date: actionDate, status: "DA_FARE", details, booking_id: null },
