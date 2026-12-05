@@ -55,5 +55,6 @@ export async function getChecklistTemplate(
     .map((row) => String(row.label ?? "").trim())
     .filter(Boolean);
 
-  return labels.length > 0 ? labels : fallback;
+  // Etichette ripetute violerebbero l'indice univoco di action_checklist.
+  return labels.length > 0 ? [...new Set(labels)] : fallback;
 }
